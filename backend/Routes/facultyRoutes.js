@@ -4,141 +4,140 @@ const Faculty = require("../models/Faculty");
 const Complaint = require("../models/Complaint");
 const Feedback = require("../models/Feedback");
 
-const AUTHORITY_LABELS = {
-  HOD: "HOD",
-  CFA: "CFA",
-  FACULTY: "Faculty",
-  "HIGHER AUTHORITIES": "Higher Authorities",
-};
-
-const normalizeAuthority = (value) => String(value || "").trim().toUpperCase();
-const authorityForStorage = (value) =>
-  AUTHORITY_LABELS[normalizeAuthority(value)] || String(value || "").trim();
-const escapeRegExp = (value) =>
-  String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const prefixForAuthority = (value) => {
-  const normalized = normalizeAuthority(value);
-  if (normalized === "CFA") return "CFA";
-  if (normalized === "HOD") return "HOD";
-  if (normalized === "FACULTY") return "FACULTY";
-  if (normalized === "HIGHER AUTHORITIES") return "HIGHER";
-  return String(value || "").trim();
-};
-const authorityVariants = (value) => {
-  const normalized = normalizeAuthority(value);
-  const stored = authorityForStorage(value);
-
-  return [...new Set([normalized, stored, String(value || "").trim()])].filter(
-    Boolean
-  );
-};
-
 /* FACULTY LOGIN */
 router.post("/login", async (req, res) => {
-  try {
-    const { username, password } = req.body;
+  const { username, password } = req.body;
 
-    const faculty = await Faculty.findOne({ username, password });
+  const faculty = await Faculty.findOne({ username, password });
 
-    if (!faculty) {
-      return res.status(400).json({ message: "Invalid credentials" });
-    }
-
-    res.json({
-      message: "Login successful",
-      facultyId: faculty._id,
-      username: faculty.username,
-      role: faculty.role,
-      authority: faculty.authority,
-    });
-  } catch (error) {
-    res.status(500).json({ message: "Server error" });
+  if (!faculty) {
+    return res.status(400).json({ message: "Invalid credentials" });
   }
+
+  res.json({
+    message: "Login successful",
+    facultyId: faculty._id,
+    username: faculty.username,
+    role: faculty.role,
+    authority: faculty.authority || "Faculty",
+  });
 });
 
-/* GET COMPLAINTS FOR FACULTY AUTHORITY */
+/* GET COMPLAINTS */
 router.get("/complaints/:authority", async (req, res) => {
-  try {
-    const { authority } = req.params;
-    const { username } = req.query;
-    const variants = authorityVariants(authority);
-    const filters = [];
+  const authority = req.params.authority;
+  const username = req.query.username;
 
-    if (username) {
-      filters.push({
-        forwardedTo: { $regex: `^${escapeRegExp(username)}$`, $options: "i" },
-      });
-    } else {
-      filters.push({ forwardedTo: { $in: variants } });
-    }
+  let authorityList = ["Faculty"];
 
-    // Legacy records created before forwarding-to-username support.
-    filters.push({
-      forwardedTo: { $exists: false },
-      selectedAuthority: { $in: variants },
-    });
-
-    const complaints = await Complaint.find({ $or: filters }).sort({
-      createdAt: -1,
-    });
-
-    res.json(complaints);
-  } catch (error) {
-    res.status(500).json({ message: "Server error" });
+  if (authority === "HOD") {
+    authorityList = ["HOD"];
   }
-});
 
-/* GET FEEDBACKS FOR A TEACHER */
-router.get("/feedbacks/:teacherName", async (req, res) => {
-  try {
-    const { teacherName } = req.params;
-    const feedbacks = await Feedback.find({
-      teacherName: { $regex: `^${escapeRegExp(teacherName)}$`, $options: "i" },
+  if (authority === "CFA") {
+    authorityList = ["CFA"];
+  }
+
+  if (authority === "Higher Authorities") {
+    authorityList = ["Higher Authorities"];
+  }
+
+  let complaints = [];
+
+  if (username) {
+    complaints = await Complaint.find({
+      $or: [
+        { forwardedTo: username },
+        {
+          forwardedTo: { $exists: false },
+          selectedAuthority: { $in: authorityList },
+        },
+      ],
     }).sort({ createdAt: -1 });
-
-    res.json(feedbacks);
-  } catch (error) {
-    res.status(500).json({ message: "Server error" });
+  } else {
+    complaints = await Complaint.find({
+      $or: [
+        { forwardedTo: { $in: authorityList } },
+        {
+          forwardedTo: { $exists: false },
+          selectedAuthority: { $in: authorityList },
+        },
+      ],
+    }).sort({ createdAt: -1 });
   }
+
+  res.json(complaints);
 });
 
-/* FORWARD COMPLAINT TO NEXT AUTHORITY */
-router.patch("/complaints/:complaintId/forward", async (req, res) => {
-  try {
-    const { complaintId } = req.params;
-    const { targetAuthority } = req.body;
+/* GET FEEDBACKS */
+router.get("/feedbacks/:teacherName", async (req, res) => {
+  const teacherName = req.params.teacherName;
+  const allFeedbacks = await Feedback.find().sort({ createdAt: -1 });
 
-    if (!targetAuthority) {
-      return res.status(400).json({ message: "Target authority is required" });
-    }
-
-    const prefix = prefixForAuthority(targetAuthority);
-    const matchedFaculty = await Faculty.find({
-      username: { $regex: `^${escapeRegExp(prefix)}`, $options: "i" },
-    })
-      .sort({ username: 1 })
-      .lean();
-
-    let forwardedTo = authorityForStorage(targetAuthority);
-    if (matchedFaculty.length) {
-      const randomIndex = Math.floor(Math.random() * matchedFaculty.length);
-      forwardedTo = matchedFaculty[randomIndex].username;
-    }
-
-    const updatedComplaint = await Complaint.findByIdAndUpdate(
-      complaintId,
-      { forwardedTo },
-      { new: true }
+  const feedbacks = allFeedbacks.filter((item) => {
+    return (
+      item.teacherName === teacherName ||
+      item.teacherName.includes(teacherName) ||
+      teacherName.includes(item.teacherName)
     );
+  });
 
-    if (!updatedComplaint) {
-      return res.status(404).json({ message: "Complaint not found" });
-    }
+  res.json(feedbacks);
+});
 
-    res.json({ message: "Complaint forwarded successfully", updatedComplaint });
-  } catch (error) {
-    res.status(500).json({ message: "Server error" });
+/* FORWARD COMPLAINT */
+router.patch("/complaints/:complaintId/forward", async (req, res) => {
+  const complaintId = req.params.complaintId;
+  const targetAuthority = req.body.targetAuthority;
+
+  if (!targetAuthority) {
+    return res.status(400).json({ message: "Target authority is required" });
   }
+
+  let forwardedTo = targetAuthority;
+
+  if (targetAuthority === "Higher Authorities") {
+    const faculty = await Faculty.findOne({ authority: "Higher Authorities" });
+    if (faculty) {
+      forwardedTo = faculty.username;
+    }
+  }
+
+  if (targetAuthority === "HOD") {
+    const faculty = await Faculty.findOne({ authority: "HOD" });
+    if (faculty) {
+      forwardedTo = faculty.username;
+    }
+  }
+
+  if (targetAuthority === "CFA") {
+    const faculty = await Faculty.findOne({ authority: "CFA" });
+    if (faculty) {
+      forwardedTo = faculty.username;
+    }
+  }
+
+  if (targetAuthority === "Faculty") {
+    const faculty = await Faculty.findOne({ authority: "Faculty" });
+    if (faculty) {
+      forwardedTo = faculty.username;
+    }
+  }
+
+  const updatedComplaint = await Complaint.findByIdAndUpdate(
+    complaintId,
+    { forwardedTo },
+    { new: true }
+  );
+
+  if (!updatedComplaint) {
+    return res.status(404).json({ message: "Complaint not found" });
+  }
+
+  res.json({
+    message: "Complaint forwarded successfully",
+    updatedComplaint,
+  });
 });
 
 module.exports = router;

@@ -1,10 +1,15 @@
 const mongoose = require("mongoose");
 
 const facultySchema = new mongoose.Schema({
+  facultyId: {
+    type: String,
+    trim: true,
+  },
   username: {
     type: String,
     required: true,
     unique: true,
+    trim: true,
   },
   password: {
     type: String,
@@ -13,11 +18,11 @@ const facultySchema = new mongoose.Schema({
   authority: {
     type: String,
     enum: ["HOD", "CFA", "Faculty", "Higher Authorities"],
-    required: true,
   },
   role: {
     type: String,
     default: "faculty",
+    trim: true,
   },
 });
 
